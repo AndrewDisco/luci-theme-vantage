@@ -1570,7 +1570,8 @@ function runCollector(o, steps) {
 	fs.writeFileSync(script, src);
 	fs.writeFileSync(file, JSON.stringify(steps.map(s => s.write ? { write: [ p(s.write[0]), s.write[1] ] } : s.block ? { block: p(s.block) } : s)));
 	fs.writeFileSync(stub, JSON.stringify({ ubus: { 'network.interface dump': o.dump ?? DUMP } }));
-	const r = spawnSync(UCODE, ucodeArgs().concat([ '-D', 'CASES=' + file, '-D', 'SANDBOX=' + dir, '-D', 'STUBFILE=' + stub, script ]), { encoding: 'utf8', timeout: 60000 });
+	const r = spawnSync(UCODE, ucodeArgs().concat([ '-D', 'CASES=' + file, '-D', 'SANDBOX=' + dir, '-D', 'STUBFILE=' + stub,
+		'-D', 'CALLSFILE=' + p('calls.log'), script ]), { encoding: 'utf8', timeout: 60000 });
 	assert.equal(r.status, 0, r.error ? 'the collector did not end: ' + r.error.message : r.stderr);
 	const log = fs.existsSync(p('dbclient.log')) ? fs.readFileSync(p('dbclient.log'), 'utf8').trim().split('\n') : [];
 	return { results: JSON.parse(r.stdout), log, calls: log.filter(l => l.startsWith('argv: ')), sb: { dir, p } };
@@ -1604,6 +1605,31 @@ test('collector: nothing runs without a viewer; a viewer gets one fetch per acce
 	/* after the pause the last report stands until the next fetch has ended */
 	assert.equal(results[4].aps[0].state, 'ok');
 	assert.ok(results[4].aps[0].age >= 58, 'age ' + results[4].aps[0].age);
+});
+
+test('collector: stagger large sites, share interface checks only within a tick and keep each AP on its schedule', { skip: NO_UCODE }, () => {
+	const aps = Array.from({ length: 16 }, (_, i) => ({ id: (0xb0 + i).toString(16).padStart(16, '0'),
+		name: 'ap' + i, key: key(60 + i), addr: '192.0.2.' + (20 + i), port: 22, mac: MAC(0x70 + i), net: 'lan' }));
+	const hosts = Object.fromEntries(aps.map((a, i) => [ a.addr, { out: apReport(i, 1000) } ]));
+	const stats = runCollector({ aps, hosts }, [ ASK, wait(1), ASK, wait(2), ASK, wait(2), ASK, wait(2), ASK, wait(52) ]);
+	assert.deepEqual(stats.results.filter(Boolean).map(r => r.aps.filter(a => a.report).length), [ 0, 5, 10, 15, 16 ]);
+	for (const a of aps)
+		assert.equal(stats.calls.filter(l => l.includes('root@' + a.addr + ' ')).length, 6, a.name + ' read every 10 s');
+	const dumps = r => fs.readFileSync(r.sb.p('calls.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+	assert.deepEqual(dumps(stats), Array(24).fill('network.interface dump'));
+	const faults = { ...hosts, [aps[0].addr]: { hang: '' } };
+	delete faults[aps[5].addr];
+	const degraded = runCollector({ aps, hosts: faults }, [ ASK, wait(59), ASK ]);
+	for (const a of aps.slice(1).filter(a => a !== aps[5]))
+		assert.equal(degraded.calls.filter(l => l.includes('root@' + a.addr + ' ')).length, 6, 'healthy peer ' + a.name);
+	const current = degraded.results.at(-1).aps;
+	assert.equal(current.filter(a => a.state === 'ok').length, 14);
+	assert.equal(current[0].error, 'timeout');
+	assert.equal(current[5].state, 'offline');
+	const moved = runCollector({ aps: aps.slice(0, 2), hosts, dump: { __seq: [ { interface: [ LAN_IF ] }, { interface: [ LAN_MOVED ] } ] } },
+		[ ASK, wait(12), ASK ]);
+	assert.equal(moved.calls.length, 2, 'both addresses checked against the new network before the second round');
+	assert.equal(dumps(moved).length, 2, 'no interface cache across ticks');
 });
 
 /* OpenWrt's uloop holds a timer until it is cancelled, fired or not (the double does too): an
