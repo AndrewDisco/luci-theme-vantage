@@ -1047,6 +1047,16 @@ return baseclass.extend({
 
 	/* --------------------------------------------- paired access points */
 
+	/* Only a later, complete list from the AP that last saw this
+	   device can establish that it is no longer there. */
+	apObservedAfter: function(aps, samples, last) {
+		var sample = samples && samples[last.ap];
+		if (!sample || (last.at != null && sample.time <= last.at)) return false;
+		return arr(aps).some(function(a) {
+			return a.id === last.ap && a.state === 'ok' && !(last.wired ? a.wiredIncomplete : a.incomplete);
+		});
+	},
+
 	/* vantage.collector report -> the paired access points, checked again
 	   here (types, ranges, MACs, caps), whatever the collector did:
 	   [ { id, name, addr, state, error, age, info: { name, model, uptime }
@@ -1112,6 +1122,14 @@ return baseclass.extend({
 			};
 			if (state === 'ok') {
 				var nodeOf = Object.create(null), seen = Object.create(null);
+				/* Older APs did not flag capped reports. The collector can
+				   hold its last answer past a fetch interval + timeout (10 + 15 s). */
+				var stale = !!x.error || a.age == null || a.age > 25;
+				if (rep.wiredIncomplete === true || stale || arr(rep.wired).length >= MAX_AP_WIRED)
+					a.wiredIncomplete = true;
+				if (rep.incomplete === true || stale ||
+				    arr(rep.stations).length >= MAX_AP_STATIONS || total + arr(rep.stations).length > MAX_REMOTE_STATIONS)
+					a.incomplete = true;
 				arr(rep.macs).slice(0, MAX_AP_OWN).forEach(function(v) { var o = unicast(v); if (o && a.macs.indexOf(o) < 0) a.macs.push(o); });
 				arr(rep.ssids).slice(0, MAX_AP_SSIDS).forEach(function(s) {
 					s = obj(s);
