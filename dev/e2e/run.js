@@ -1515,6 +1515,110 @@ async function runSuite(driver, baseUrl) {
 	await proxyTest('scenario=proxies', 'Vantage');
 	await proxyTest('scenario=proxies&theme=bootstrap', 'Bootstrap');
 
+	await run('Theme palettes & custom colours: predefined dark/light palettes, auto-adapted overrides and theme-color meta', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router&dark=true&palette=nord');
+			await waitReady(page);
+			const nord = await page.evaluate(() => {
+				const cs = getComputedStyle(document.documentElement);
+				return {
+					palette: document.documentElement.getAttribute('data-vt-palette'),
+					bg: cs.getPropertyValue('--bg').trim(),
+					accent: cs.getPropertyValue('--accent').trim(),
+					vAccent: cs.getPropertyValue('--v-accent').trim()
+				};
+			});
+			assert.equal(nord.palette, 'nord');
+			assert.equal(nord.bg, '#242933');
+			assert.equal(nord.accent, '#88c0d0');
+			assert.equal(nord.vAccent, '#88c0d0');
+
+			await page.goto(baseUrl + '/?scenario=router&dark=true&palette=oled&colors=' + encodeURIComponent('accent:38bdf8 warn:f59e0b d.surface:081020'));
+			await waitReady(page);
+			const customDark = await page.evaluate(() => {
+				const cs = getComputedStyle(document.documentElement);
+				return {
+					bg: cs.getPropertyValue('--bg').trim(),
+					accent: cs.getPropertyValue('--accent').trim(),
+					warn: cs.getPropertyValue('--warn').trim(),
+					chart1: cs.getPropertyValue('--v-chart-1').trim(),
+					overflow: document.documentElement.scrollWidth > window.innerWidth + 1
+				};
+			});
+			assert.equal(customDark.bg, 'rgb(8, 16, 32)');
+			assert.equal(customDark.accent, 'rgb(56, 189, 248)');
+			assert.equal(customDark.warn, 'rgb(245, 158, 11)');
+			assert.equal(customDark.overflow, false);
+
+			/* Same shared custom spec auto-adapts cleanly in light mode */
+			await page.goto(baseUrl + '/?scenario=router&dark=false&palette=oled&colors=' + encodeURIComponent('accent:38bdf8 warn:f59e0b surface:081020'));
+			await waitReady(page);
+			const customLight = await page.evaluate(() => {
+				const cs = getComputedStyle(document.documentElement);
+				return {
+					bg: cs.getPropertyValue('--bg').trim(),
+					accentText: cs.getPropertyValue('--accent-text').trim()
+				};
+			});
+			assert.notEqual(customLight.bg, 'rgb(8, 16, 32)', 'shared dark surface auto-adapts to light canvas');
+			assert.notEqual(customLight.accentText, 'rgb(56, 189, 248)', 'bright cyan accent darkens for light-mode AA text');
+
+			/* Clearing custom colors restores OLED light tokens cleanly */
+			await page.evaluate(() => window.vantagePalette.apply({ palette: 'oled', colors: '-' }));
+			const cleared = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+			assert.equal(cleared, '#f2f4f7');
+
+			/* Appearance 4-tab header geometry: none of Display/Colors/Dashboard/Updates wrap onto two lines */
+			const tabsOk = await page.evaluate(() => {
+				const box = document.createElement('div');
+				box.className = 'vt-appearance';
+				box.style.top = '16px';
+				box.style.left = '16px';
+				const strip = document.createElement('div');
+				strip.className = 'vt-pref-tabs';
+				for (const title of [ 'Display', 'Colors', 'Dashboard', 'Updates' ]) {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'vt-pref-tab';
+					const ico = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+					ico.setAttribute('width', '16');
+					ico.setAttribute('height', '16');
+					const sp = document.createElement('span');
+					sp.setAttribute('data-text', title);
+					sp.textContent = title;
+					btn.append(ico, sp);
+					strip.appendChild(btn);
+				}
+				box.appendChild(strip);
+				document.body.appendChild(box);
+				const stripRect = strip.getBoundingClientRect();
+				const labels = Array.from(strip.querySelectorAll('.vt-pref-tab > span')).map(sp => {
+					const r = sp.getBoundingClientRect();
+					const lh = parseFloat(getComputedStyle(sp).lineHeight) || 16;
+					return {
+						text: sp.textContent,
+						singleLine: r.height <= lh * 1.35,
+						clipped: r.right > stripRect.right + 1 || r.left < stripRect.left - 1,
+						overflow: sp.scrollWidth > sp.clientWidth + 1
+					};
+				});
+				const boxOverflow = box.scrollWidth > box.clientWidth + 1;
+				box.remove();
+				return { labels, boxOverflow };
+			});
+			assert.equal(tabsOk.boxOverflow, false, 'Appearance popover has no horizontal overflow');
+			for (const l of tabsOk.labels) {
+				assert.equal(l.singleLine, true, 'Appearance tab stays on one line: ' + l.text);
+				assert.equal(l.clipped, false, 'Appearance tab is not clipped: ' + l.text);
+				assert.equal(l.overflow, false, 'Appearance tab does not overflow: ' + l.text);
+			}
+
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('Bootstrap fallback (?theme=bootstrap): renders cleanly without Vantage theme CSS', async () => {
 		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
 		try {
